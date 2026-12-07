@@ -1,0 +1,202 @@
+import Foundation
+
+public struct RuleSnapshot: Sendable {
+    public let isEnabled: Bool
+    public let rulesByTrigger: [InputTrigger: MappingRule]
+
+    public init(isEnabled: Bool, rulesByTrigger: [InputTrigger: MappingRule]) {
+        self.isEnabled = isEnabled
+        self.rulesByTrigger = rulesByTrigger
+    }
+
+    public static let empty = RuleSnapshot(isEnabled: false, rulesByTrigger: [:])
+}
+
+/// Thread-safe box allowing the CGEventTap callback thread to read the active RuleSnapshot
+/// in O(1) without hopping to the MainActor or blocking.
+public final class RuleSnapshotBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var snapshot: RuleSnapshot = .empty
+
+    public init(initial: RuleSnapshot = .empty) {
+        self.snapshot = initial
+    }
+
+    public func read() -> RuleSnapshot {
+        lock.lock()
+        defer { lock.unlock() }
+        return snapshot
+    }
+
+    public func write(_ newSnapshot: RuleSnapshot) {
+        lock.lock()
+        snapshot = newSnapshot
+        lock.unlock()
+    }
+}
+
+public struct PersistedConfiguration: Codable, Sendable {
+    public var version: Int
+    public var isEngineEnabled: Bool
+    public var rules: [MappingRule]
+
+    public init(version: Int = 1, isEngineEnabled: Bool = true, rules: [MappingRule] = []) {
+        self.version = version
+        self.isEngineEnabled = isEngineEnabled
+        self.rules = rules
+    }
+}
+
+@MainActor
+public final class RuleStore: ObservableObject {
+    @Published public private(set) var rules: [MappingRule] = []
+    @Published public var isEngineEnabled: Bool = true {
+        didSet {
+            rebuildSnapshotAndSave()
+        }
+    }
+    @Published public private(set) var conflictingRuleIDs: Set<UUID> = []
+
+    public let snapshotBox = RuleSnapshotBox()
+    public let storageURL: URL
+
+    public init(storageURL: URL? = nil) {
+        if let storageURL {
+            self.storageURL = storageURL
+        } else {
+            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            let dir = appSupport.appendingPathComponent("KeyRemapper", isDirectory: true)
+            self.storageURL = dir.appendingPathComponent("rules.json")
+        }
+        load()
+    }
+
+    public func load() {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: storageURL.path) else {
+            // Seed with disabled sample templates on first launch so user sees examples immediately
+            self.rules = Self.defaultStarterRules()
+            self.isEngineEnabled = true
+            rebuildSnapshot()
+            saveToDisk()
+            return
+        }
+
+        do {
+            let data = try Data(contentsOf: storageURL)
+            let decoded = try JSONDecoder().decode(PersistedConfiguration.self, from: data)
+            self.rules = decoded.rules
+            self.isEngineEnabled = decoded.isEngineEnabled
+            rebuildSnapshot()
+        } catch {
+            self.rules = []
+            rebuildSnapshot()
+        }
+    }
+
+    public func addRule(_ rule: MappingRule) {
+        rules.append(rule)
+        rebuildSnapshotAndSave()
+    }
+
+    public func updateRule(_ rule: MappingRule) {
+        guard let idx = rules.firstIndex(where: { $0.id == rule.id }) else {
+            addRule(rule)
+            return
+        }
+        rules[idx] = rule
+        rebuildSnapshotAndSave()
+    }
+
+    public func deleteRules(ids: Set<UUID>) {
+        rules.removeAll { ids.contains($0.id) }
+        rebuildSnapshotAndSave()
+    }
+
+    public func toggleRule(id: UUID) {
+        guard let idx = rules.firstIndex(where: { $0.id == id }) else { return }
+        rules[idx].isEnabled.toggle()
+        rebuildSnapshotAndSave()
+    }
+
+    public func exportJSONData() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let config = PersistedConfiguration(version: 1, isEngineEnabled: isEngineEnabled, rules: rules)
+        return try encoder.encode(config)
+    }
+
+    public func importJSONData(_ data: Data, replaceExisting: Bool = false) throws {
+        let decoded = try JSONDecoder().decode(PersistedConfiguration.self, from: data)
+        if replaceExisting {
+            rules = decoded.rules
+        } else {
+            let existingIDs = Set(rules.map(\.id))
+            for var imported in decoded.rules {
+                if existingIDs.contains(imported.id) {
+                    imported.id = UUID()
+                }
+                rules.append(imported)
+            }
+        }
+        rebuildSnapshotAndSave()
+    }
+
+    private func rebuildSnapshotAndSave() {
+        rebuildSnapshot()
+        saveToDisk()
+    }
+
+    private func rebuildSnapshot() {
+        var lookup: [InputTrigger: MappingRule] = [:]
+        var seenTriggers: [InputTrigger: UUID] = [:]
+        var conflicts: Set<UUID> = []
+
+        for rule in rules where rule.isEnabled {
+            if let firstID = seenTriggers[rule.trigger] {
+                conflicts.insert(firstID)
+                conflicts.insert(rule.id)
+            } else {
+                seenTriggers[rule.trigger] = rule.id
+                lookup[rule.trigger] = rule
+            }
+        }
+
+        self.conflictingRuleIDs = conflicts
+        snapshotBox.write(RuleSnapshot(isEnabled: isEngineEnabled, rulesByTrigger: lookup))
+    }
+
+    private func saveToDisk() {
+        do {
+            let dir = storageURL.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let data = try exportJSONData()
+            try data.write(to: storageURL, options: .atomic)
+        } catch {
+            // Non-fatal; logged in debug builds
+            #if DEBUG
+            print("Failed to persist rules: \(error)")
+            #endif
+        }
+    }
+
+    public static func defaultStarterRules() -> [MappingRule] {
+        [
+            MappingRule(
+                isEnabled: false,
+                trigger: InputTrigger(input: .mouseButton(buttonNumber: 3)),
+                action: .remapKey(keyCode: 33, modifiers: [.command])
+            ),
+            MappingRule(
+                isEnabled: false,
+                trigger: InputTrigger(input: .mouseButton(buttonNumber: 4)),
+                action: .remapKey(keyCode: 30, modifiers: [.command])
+            ),
+            MappingRule(
+                isEnabled: false,
+                trigger: InputTrigger(input: .key(keyCode: 61)),
+                action: .launchApp(appPath: "/System/Applications/Utilities/Terminal.app", appName: "Terminal")
+            )
+        ]
+    }
+}
