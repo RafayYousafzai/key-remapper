@@ -68,7 +68,7 @@ struct MainWindowView: View {
             // Frosted Behind-Window Glass Backdrop (identical palette to our Sound-style top panel)
             BehindWindowBlurView(material: .hudWindow, cornerRadius: 0)
                 .ignoresSafeArea()
-            Color(red: 0.11, green: 0.13, blue: 0.17).opacity(0.68)
+            Color.black.opacity(0.38)
                 .ignoresSafeArea()
             TransparentWindowConfigurator()
                 .frame(width: 0, height: 0)
@@ -169,10 +169,7 @@ struct MainWindowView: View {
             .buttonStyle(GlassPillButtonStyle(prominent: true))
 
             MinimalPillSwitch(isOn: env.ruleStore.isEngineEnabled, width: 42, height: 23) {
-                env.ruleStore.isEngineEnabled.toggle()
-                if env.ruleStore.isEngineEnabled {
-                    _ = env.engine.start()
-                }
+                env.setEngineEnabled(!env.ruleStore.isEngineEnabled)
             }
         }
         .padding(16)
@@ -348,73 +345,7 @@ struct MainWindowView: View {
     // MARK: - Activity Card
 
     private var activityCard: some View {
-        ScrollView {
-            if env.activityLogger.entries.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: "waveform")
-                        .font(.system(size: 20))
-                        .foregroundStyle(.white.opacity(0.30))
-                    Text("No recent activity")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.45))
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 56)
-            } else {
-                VStack(spacing: 4) {
-                    HStack {
-                        Spacer()
-                        Button("Clear") {
-                            env.activityLogger.clear()
-                        }
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.45))
-                        .buttonStyle(.plain)
-                        .padding(.trailing, 8)
-                        .padding(.top, 4)
-                    }
-
-                    ForEach(env.activityLogger.entries) { entry in
-                        HStack(alignment: .top, spacing: 10) {
-                            Circle()
-                                .fill(entry.isError ? Color.red : Color.white.opacity(0.55))
-                                .frame(width: 6, height: 6)
-                                .padding(.top, 6)
-
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text(entry.triggerDisplay)
-                                        .font(.system(size: 13, weight: .semibold, design: .rounded))
-                                        .foregroundStyle(.white.opacity(0.92))
-                                    Text("→")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(.white.opacity(0.35))
-                                    Text(entry.actionSummary)
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(.white.opacity(0.75))
-                                    Spacer()
-                                    Text(entry.timestamp, style: .time)
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundStyle(.white.opacity(0.35))
-                                }
-
-                                if let detail = entry.detailOutput, !detail.isEmpty {
-                                    Text(detail)
-                                        .font(.system(size: 11.5, design: .monospaced))
-                                        .foregroundStyle(entry.isError ? .red : .white.opacity(0.48))
-                                        .textSelection(.enabled)
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                    }
-                }
-                .padding(8)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .frostedGlassCard(cornerRadius: 20, fillOpacity: 0.055, strokeOpacity: 0.09)
+        ActivityLogCard(logger: env.activityLogger)
     }
 
     // MARK: - 5. Footer Bar (mirrors Sound panel's hint + ⚙️ ⌄ menu)
@@ -617,5 +548,80 @@ private struct MinimalShortcutRow: View {
             Divider()
             Button("Delete", role: .destructive, action: onDelete)
         }
+    }
+}
+
+/// Observes only the logger, so new log entries redraw this list and nothing else.
+private struct ActivityLogCard: View {
+    @ObservedObject var logger: ActivityLogger
+
+    var body: some View {
+        ScrollView {
+            if logger.entries.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "waveform")
+                        .font(.system(size: 20))
+                        .foregroundStyle(.white.opacity(0.30))
+                    Text("No recent activity")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.45))
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 56)
+            } else {
+                VStack(spacing: 4) {
+                    HStack {
+                        Spacer()
+                        Button("Clear") {
+                            logger.clear()
+                        }
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.45))
+                        .buttonStyle(.plain)
+                        .padding(.trailing, 8)
+                        .padding(.top, 4)
+                    }
+
+                    ForEach(logger.entries) { entry in
+                        HStack(alignment: .top, spacing: 10) {
+                            Circle()
+                                .fill(entry.isError ? Color.red : Color.white.opacity(0.55))
+                                .frame(width: 6, height: 6)
+                                .padding(.top, 6)
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(entry.triggerDisplay)
+                                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                        .foregroundStyle(.white.opacity(0.92))
+                                    Text("→")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(.white.opacity(0.35))
+                                    Text(entry.actionSummary)
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(.white.opacity(0.75))
+                                    Spacer()
+                                    Text(entry.timestamp, style: .time)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(.white.opacity(0.35))
+                                }
+
+                                if let detail = entry.detailOutput, !detail.isEmpty {
+                                    Text(detail)
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .foregroundStyle(entry.isError ? .red : .white.opacity(0.48))
+                                        .textSelection(.enabled)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                    }
+                }
+                .padding(8)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frostedGlassCard(cornerRadius: 20, fillOpacity: 0.055, strokeOpacity: 0.09)
     }
 }

@@ -52,9 +52,15 @@ public final class RuleStore: ObservableObject {
     @Published public private(set) var rules: [MappingRule] = []
     @Published public var isEngineEnabled: Bool = true {
         didSet {
+            guard !isLoading, oldValue != isEngineEnabled else { return }
             rebuildSnapshotAndSave()
         }
     }
+
+    /// Writes happen off the main thread, in order. `load()` drains it first,
+    /// so a fresh store always sees the latest save.
+    private static let ioQueue = DispatchQueue(label: "com.rafaykhan.KeyRemapper.rules-io", qos: .utility)
+    private var isLoading = false
     @Published public private(set) var conflictingRuleIDs: Set<UUID> = []
 
     public let snapshotBox = RuleSnapshotBox()
@@ -72,6 +78,9 @@ public final class RuleStore: ObservableObject {
     }
 
     public func load() {
+        isLoading = true
+        defer { isLoading = false }
+        Self.ioQueue.sync {}
         let fm = FileManager.default
         guard fm.fileExists(atPath: storageURL.path) else {
             // Seed with disabled sample templates on first launch so user sees examples immediately
@@ -162,21 +171,25 @@ public final class RuleStore: ObservableObject {
             }
         }
 
-        self.conflictingRuleIDs = conflicts
+        if conflictingRuleIDs != conflicts { conflictingRuleIDs = conflicts }
         snapshotBox.write(RuleSnapshot(isEnabled: isEngineEnabled, rulesByTrigger: lookup))
     }
 
     private func saveToDisk() {
-        do {
-            let dir = storageURL.deletingLastPathComponent()
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let data = try exportJSONData()
-            try data.write(to: storageURL, options: .atomic)
-        } catch {
-            // Non-fatal; logged in debug builds
-            #if DEBUG
-            print("Failed to persist rules: \(error)")
-            #endif
+        let config = PersistedConfiguration(version: 1, isEngineEnabled: isEngineEnabled, rules: rules)
+        guard let data = try? JSONEncoder().encode(config) else { return } // compact; export stays pretty
+        let url = storageURL
+        Self.ioQueue.async {
+            do {
+                try FileManager.default.createDirectory(
+                    at: url.deletingLastPathComponent(), withIntermediateDirectories: true
+                )
+                try data.write(to: url, options: .atomic)
+            } catch {
+                #if DEBUG
+                print("Failed to persist rules: \(error)")
+                #endif
+            }
         }
     }
 

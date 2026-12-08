@@ -1,8 +1,7 @@
 import SwiftUI
 import AppKit
 
-/// Real behind-window macOS backdrop blur with native continuous CALayer corner masking
-/// so WindowServer's backdrop blur and window shadow follow the 26pt rounded shape with zero square edges.
+/// Real behind-window blur, used by the main window's backdrop.
 struct BehindWindowBlurView: NSViewRepresentable {
     var material: NSVisualEffectView.Material = .hudWindow
     var cornerRadius: CGFloat = 26
@@ -23,22 +22,17 @@ struct BehindWindowBlurView: NSViewRepresentable {
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
         nsView.material = material
         nsView.layer?.cornerRadius = cornerRadius
-        nsView.layer?.cornerCurve = .continuous
-        nsView.layer?.masksToBounds = true
     }
 }
 
-private final class FloatingGlassPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
-}
-
+/// Menu bar item + Liquid Glass panel, built the same way as ClipBar, PulseBar and RecBar
+/// (NSGlassEffectView on macOS 26+, HUD blur fallback, hairline rim, exterior-only shadow).
 @MainActor
 final class StatusBarPanelController: NSObject {
     private var statusItem: NSStatusItem?
-    private var panel: FloatingGlassPanel?
+    private var glass: GlassWindow<AnyView>?
     private var globalClickMonitor: Any?
-    private var localKeyMonitor: Any?
+    private var isPanelVisible = false
 
     func setup<Content: View>(@ViewBuilder content: @escaping (_ dismiss: @escaping () -> Void) -> Content) {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -49,115 +43,75 @@ final class StatusBarPanelController: NSObject {
             button.target = self
             button.action = #selector(togglePanel)
         }
-        self.statusItem = item
+        statusItem = item
 
-        let hostingView = NSHostingView(rootView: content { [weak self] in
-            self?.closePanel()
-        })
-        hostingView.wantsLayer = true
-        hostingView.layer?.backgroundColor = NSColor.clear.cgColor
-
-        let panel = FloatingGlassPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 344, height: 320),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
-        panel.level = .popUpMenu
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        panel.isMovable = false
-        panel.hidesOnDeactivate = false
-        panel.contentView = hostingView
-
-        self.panel = panel
+        let root = AnyView(content { [weak self] in self?.closePanel() })
+        let glass = GlassWindow(rootView: root, cornerRadius: 22, level: .statusBar)
+        glass.panel.onEscapePressed = { [weak self] in self?.closePanel() }
+        self.glass = glass
     }
 
     @objc func togglePanel() {
-        guard let panel else { return }
-        if panel.isVisible {
-            closePanel()
-        } else {
-            openPanel()
-        }
+        isPanelVisible ? closePanel() : openPanel()
     }
 
     func openPanel() {
-        guard let panel, let button = statusItem?.button, let buttonWindow = button.window else { return }
-
-        panel.contentView?.layoutSubtreeIfNeeded()
-        let fittingSize = panel.contentView?.fittingSize ?? NSSize(width: 344, height: 280)
-        let width: CGFloat = 344
-        let height = max(180, fittingSize.height)
-
-        let buttonRectInWindow = button.convert(button.bounds, to: nil)
-        let buttonScreenRect = buttonWindow.convertToScreen(buttonRectInWindow)
-
-        var originX = round(buttonScreenRect.midX - (width / 2))
-        let originY = round(buttonScreenRect.minY - height - 8)
-
-        if let screen = buttonWindow.screen ?? NSScreen.main {
-            let minX = screen.visibleFrame.minX + 8
-            let maxX = screen.visibleFrame.maxX - width - 8
-            originX = min(max(originX, minX), maxX)
-        }
-
-        panel.setFrame(NSRect(x: originX, y: originY, width: width, height: height), display: true)
-        panel.invalidateShadow()
-        panel.alphaValue = 0
-        panel.makeKeyAndOrderFront(nil)
-
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.14
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            panel.animator().alphaValue = 1
-        }
-
+        guard let glass, let button = statusItem?.button else { return }
+        glass.place(cardFrame: cardFrame(below: button))
+        glass.show(makeKey: true, animated: false)
+        isPanelVisible = true
         button.highlight(true)
-        installDismissMonitors()
+        installDismissMonitor()
     }
 
     func closePanel() {
-        removeDismissMonitors()
+        guard isPanelVisible else { return }
+        isPanelVisible = false
         statusItem?.button?.highlight(false)
-        guard let panel, panel.isVisible else { return }
-        panel.orderOut(nil)
+        removeDismissMonitor()
+        glass?.hide(animated: false)
     }
 
-    private func installDismissMonitors() {
-        removeDismissMonitors()
+    /// Re-fits the panel after its content changes height.
+    func syncPanelSize() {
+        guard isPanelVisible, let glass, let button = statusItem?.button else { return }
+        let frame = cardFrame(below: button)
+        if abs(frame.height - glass.cardFrame.height) > 0.5 { glass.place(cardFrame: frame) }
+    }
 
+    private func cardFrame(below button: NSStatusBarButton) -> NSRect {
+        guard let glass else { return .zero }
+        let size = glass.fittingCardSize()
+        guard let window = button.window else { return NSRect(origin: .zero, size: size) }
+        let buttonRect = window.convertToScreen(button.convert(button.bounds, to: nil))
+        let screenFrame = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
+        var x = (buttonRect.midX - size.width / 2).rounded()
+        x = min(x, screenFrame.maxX - size.width - 8)
+        x = max(x, screenFrame.minX + 8)
+        let y = (buttonRect.minY - size.height - GlassWindow<AnyView>.marginTop).rounded()
+        return NSRect(x: x, y: y, width: size.width, height: size.height)
+    }
+
+    private func installDismissMonitor() {
+        removeDismissMonitor()
         globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            Task { @MainActor in
-                self?.closePanel()
-            }
-        }
-
-        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { [weak self] event in
-            guard let self, let panel = self.panel, panel.isVisible else { return event }
-            if event.type == .keyDown && event.keyCode == 53 {
-                self.closePanel()
-                return nil
-            }
-            if (event.type == .leftMouseDown || event.type == .rightMouseDown),
-               event.window !== panel,
-               event.window !== self.statusItem?.button?.window {
+            let location = NSEvent.mouseLocation
+            Task { @MainActor [weak self] in
+                guard let self, self.isPanelVisible, let glass = self.glass else { return }
+                if glass.panel.frame.contains(location) { return }
+                if let button = self.statusItem?.button, let w = button.window,
+                   w.convertToScreen(button.convert(button.bounds, to: nil)).insetBy(dx: -4, dy: -4).contains(location) {
+                    return
+                }
                 self.closePanel()
             }
-            return event
         }
     }
 
-    private func removeDismissMonitors() {
-        if let monitor = globalClickMonitor {
-            NSEvent.removeMonitor(monitor)
+    private func removeDismissMonitor() {
+        if let m = globalClickMonitor {
+            NSEvent.removeMonitor(m)
             globalClickMonitor = nil
-        }
-        if let monitor = localKeyMonitor {
-            NSEvent.removeMonitor(monitor)
-            localKeyMonitor = nil
         }
     }
 }

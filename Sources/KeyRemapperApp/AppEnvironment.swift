@@ -38,9 +38,7 @@ final class AppEnvironment: ObservableObject {
         store.objectWillChange
             .sink { [weak self] _ in
                 self?.objectWillChange.send()
-                Task { @MainActor [weak self] in
-                    self?.engine.syncWithRules()
-                }
+                self?.scheduleEngineSync()
             }
             .store(in: &cancellables)
         permissions.objectWillChange
@@ -49,9 +47,8 @@ final class AppEnvironment: ObservableObject {
         tapEngine.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
-        logger.objectWillChange
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &cancellables)
+        // The activity logger is NOT forwarded: every remapped keypress logs an entry, and
+        // forwarding it would re-render the whole app. Only the activity list observes it.
 
         permissions.onAccessibilityGranted = { [weak self] in
             Task { @MainActor in
@@ -75,5 +72,24 @@ final class AppEnvironment: ObservableObject {
         }
 
         _ = tapEngine.start()
+    }
+
+    private var engineSyncPending = false
+
+    /// Coalesces the several publishes one rule edit makes into a single tap re-sync.
+    private func scheduleEngineSync() {
+        guard !engineSyncPending else { return }
+        engineSyncPending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.engineSyncPending = false
+            self.engine.syncWithRules()
+        }
+    }
+
+    /// Master switch. The rule store change re-syncs the event tap (see the sink above).
+    func setEngineEnabled(_ enabled: Bool) {
+        guard ruleStore.isEngineEnabled != enabled else { return }
+        ruleStore.isEngineEnabled = enabled
     }
 }

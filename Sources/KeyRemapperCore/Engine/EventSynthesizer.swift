@@ -10,8 +10,10 @@ public enum EventSynthesizer {
         event.getIntegerValueField(.eventSourceUserData) == synthesizedEventTag
     }
 
-    public static func postKey(keyCode: UInt16, modifiers: ModifierMask, isDown: Bool) {
-        let source = CGEventSource(stateID: .hidSystemState)
+    /// One shared source instead of allocating a new one for every synthesized event.
+    nonisolated(unsafe) private static let source = CGEventSource(stateID: .hidSystemState)
+
+    public static func postKey(keyCode: UInt16, modifiers: ModifierMask, isDown: Bool, isRepeat: Bool = false) {
         guard let event = CGEvent(
             keyboardEventSource: source,
             virtualKey: CGKeyCode(keyCode),
@@ -20,6 +22,7 @@ public enum EventSynthesizer {
             return
         }
         event.flags = modifiers.cgEventFlags
+        if isRepeat { event.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
         event.setIntegerValueField(.eventSourceUserData, value: synthesizedEventTag)
         event.post(tap: .cghidEventTap)
     }
@@ -29,9 +32,13 @@ public enum EventSynthesizer {
         postKey(keyCode: keyCode, modifiers: modifiers, isDown: false)
     }
 
-    public static func postMouseButton(buttonNumber: Int32, modifiers: ModifierMask, isDown: Bool) {
-        let source = CGEventSource(stateID: .hidSystemState)
-        let cursorLocation = CGEvent(source: nil)?.location ?? .zero
+    public static func postMouseButton(
+        buttonNumber: Int32,
+        modifiers: ModifierMask,
+        isDown: Bool,
+        at location: CGPoint? = nil
+    ) {
+        let cursorLocation = location ?? CGEvent(source: nil)?.location ?? .zero
 
         let mouseType: CGEventType
         let cgButton: CGMouseButton
@@ -68,14 +75,13 @@ public enum EventSynthesizer {
         event.post(tap: .cghidEventTap)
     }
 
-    public static func postMouseClick(buttonNumber: Int32, modifiers: ModifierMask) {
-        postMouseButton(buttonNumber: buttonNumber, modifiers: modifiers, isDown: true)
-        postMouseButton(buttonNumber: buttonNumber, modifiers: modifiers, isDown: false)
+    public static func postMouseClick(buttonNumber: Int32, modifiers: ModifierMask, at location: CGPoint? = nil) {
+        postMouseButton(buttonNumber: buttonNumber, modifiers: modifiers, isDown: true, at: location)
+        postMouseButton(buttonNumber: buttonNumber, modifiers: modifiers, isDown: false, at: location)
     }
 
     public static func typeUnicodeText(_ text: String) {
         guard !text.isEmpty else { return }
-        let source = CGEventSource(stateID: .hidSystemState)
         let utf16 = Array(text.utf16)
         let chunkSize = 16
 

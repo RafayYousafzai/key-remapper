@@ -58,29 +58,38 @@ private final class CaptureBox: @unchecked Sendable {
 /// Tracks active physical down -> remapped target states and enforces a timeout circuit breaker.
 private final class ActiveRemapTracker: @unchecked Sendable {
     private let lock = NSLock()
-    private var activeBySource: [TriggerInput: MappingAction] = [:]
+    struct ActiveRemap {
+        let action: MappingAction
+        let passThrough: Bool
+    }
+
+    private var activeBySource: [TriggerInput: ActiveRemap] = [:]
     private var pressedModifiers: Set<UInt16> = []
     private var lastScrollFireTime: [ScrollDirection: CFAbsoluteTime] = [:]
     private var recentTimeoutTimestamps: [CFAbsoluteTime] = []
 
-    func recordDown(source: TriggerInput, action: MappingAction) {
+    func recordDown(source: TriggerInput, action: MappingAction, passThrough: Bool) {
         lock.lock()
-        activeBySource[source] = action
+        activeBySource[source] = ActiveRemap(action: action, passThrough: passThrough)
         lock.unlock()
     }
 
-    func consumeUp(source: TriggerInput) -> MappingAction? {
+    func consumeUp(source: TriggerInput) -> ActiveRemap? {
         lock.lock()
         defer { lock.unlock() }
         return activeBySource.removeValue(forKey: source)
     }
 
-    func clearAll() {
+    /// Clears all state and returns the remaps that were still held down, so they can be released.
+    @discardableResult
+    func clearAll() -> [ActiveRemap] {
         lock.lock()
+        let held = Array(activeBySource.values)
         activeBySource.removeAll()
         pressedModifiers.removeAll()
         lastScrollFireTime.removeAll()
         lock.unlock()
+        return held
     }
 
     /// Circuit breaker: returns `true` if safe to re-enable after a macOS timeout,
@@ -149,7 +158,7 @@ public final class EventTapEngine: ObservableObject, @unchecked Sendable {
     private var runLoopSource: CFRunLoopSource?
     private var tapRunLoop: CFRunLoop?
     private var tapThread: Thread?
-    private var currentIncludesLeftClick: Bool = false
+    private var currentMask: CGEventMask = 0
     private var terminationObserver: NSObjectProtocol?
     private var sigtermSource: DispatchSourceSignal?
     private var sigintSource: DispatchSourceSignal?
@@ -214,38 +223,61 @@ public final class EventTapEngine: ObservableObject, @unchecked Sendable {
         let snapshot = snapshotBox.read()
         let isCapturing = captureBox.isCapturing
         let hasActiveRules = snapshot.isEnabled && !snapshot.rulesByTrigger.isEmpty
-        let shouldRunTap = AXIsProcessTrusted() && (hasActiveRules || isCapturing)
+        let trusted = AXIsProcessTrusted()
+        let shouldRunTap = trusted && (hasActiveRules || isCapturing)
 
         guard shouldRunTap else {
             stop()
-            if !AXIsProcessTrusted() {
-                lastStatusMessage = "Waiting for Accessibility permission"
+            let message: String
+            if !trusted {
+                message = "Waiting for Accessibility permission"
             } else if !snapshot.isEnabled {
-                lastStatusMessage = "Paused — zero input overhead"
+                message = "Paused — zero input overhead"
             } else {
-                lastStatusMessage = "Standby — enable a shortcut to activate"
+                message = "Standby — enable a shortcut to activate"
             }
-            isTapActive = AXIsProcessTrusted()
-            return isTapActive
+            setStatus(active: trusted, message: message)
+            return trusted
         }
 
-        let needsLeftClick = snapshot.rulesByTrigger.keys.contains { trigger in
-            if case .mouseButton(let btn) = trigger.input {
-                return btn == 0
-            }
-            return false
-        }
+        let mask = Self.eventMask(for: snapshot, capturing: isCapturing)
 
         tapLock.lock()
         let existingTap = eventTap
-        let maskChanged = (existingTap != nil) && (needsLeftClick != currentIncludesLeftClick)
+        let maskChanged = (existingTap != nil) && (mask != currentMask)
         tapLock.unlock()
 
         if maskChanged {
             stop()
         }
 
-        return startTapIfNeeded(includeLeftClick: needsLeftClick)
+        return startTapIfNeeded(mask: mask)
+    }
+
+    /// Only subscribe to what the enabled rules need. Keyboard events are always included
+    /// (for the ⌃⌥⌘⎋ panic shortcut); mouse buttons and the scroll wheel only when a rule uses them,
+    /// so trackpad scrolling never passes through this process unless it has to.
+    static func eventMask(for snapshot: RuleSnapshot, capturing: Bool) -> CGEventMask {
+        var types: [CGEventType] = [.keyDown, .keyUp, .flagsChanged]
+        var needsLeft = false, needsRight = false, needsOther = false, needsScroll = capturing
+        if capturing {
+            needsRight = true
+            needsOther = true
+        }
+        for trigger in snapshot.rulesByTrigger.keys {
+            switch trigger.input {
+            case .key: break
+            case .mouseButton(let n):
+                if n == 0 { needsLeft = true } else if n == 1 { needsRight = true } else { needsOther = true }
+            case .scrollWheel:
+                needsScroll = true
+            }
+        }
+        if needsLeft { types += [.leftMouseDown, .leftMouseUp] }
+        if needsRight { types += [.rightMouseDown, .rightMouseUp] }
+        if needsOther { types += [.otherMouseDown, .otherMouseUp] }
+        if needsScroll { types.append(.scrollWheel) }
+        return types.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
     }
 
     @MainActor
@@ -255,34 +287,17 @@ public final class EventTapEngine: ObservableObject, @unchecked Sendable {
     }
 
     @MainActor
-    private func startTapIfNeeded(includeLeftClick: Bool) -> Bool {
+    private func startTapIfNeeded(mask eventMask: CGEventMask) -> Bool {
         tapLock.lock()
         if let tap = eventTap {
             if !CGEvent.tapIsEnabled(tap: tap) {
                 CGEvent.tapEnable(tap: tap, enable: true)
             }
             tapLock.unlock()
-            isTapActive = true
-            lastStatusMessage = "Active"
+            setStatus(active: true, message: "Active")
             return true
         }
         tapLock.unlock()
-
-        var types: [CGEventType] = [
-            .keyDown, .keyUp, .flagsChanged,
-            .rightMouseDown, .rightMouseUp,
-            .otherMouseDown, .otherMouseUp,
-            .scrollWheel
-        ]
-        if includeLeftClick {
-            types.append(.leftMouseDown)
-            types.append(.leftMouseUp)
-        }
-
-        var eventMask: CGEventMask = 0
-        for type in types {
-            eventMask |= (1 << type.rawValue)
-        }
 
         let refcon = Unmanaged.passUnretained(self).toOpaque()
         guard let tap = CGEvent.tapCreate(
@@ -293,16 +308,22 @@ public final class EventTapEngine: ObservableObject, @unchecked Sendable {
             callback: eventTapCallback,
             userInfo: refcon
         ) else {
-            isTapActive = false
-            lastStatusMessage = "Waiting for Accessibility permission"
+            setStatus(active: false, message: "Waiting for Accessibility permission")
             return false
         }
 
         guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
             CFMachPortInvalidate(tap)
-            isTapActive = false
+            setStatus(active: false, message: lastStatusMessage)
             return false
         }
+
+        // Publish the tap before enabling it, so a timeout right after enabling can re-enable it.
+        tapLock.lock()
+        self.eventTap = tap
+        self.runLoopSource = source
+        self.currentMask = eventMask
+        tapLock.unlock()
 
         // Spin up dedicated real-time background thread for the CGEventTap RunLoop
         let readySemaphore = DispatchSemaphore(value: 0)
@@ -323,20 +344,33 @@ public final class EventTapEngine: ObservableObject, @unchecked Sendable {
         _ = readySemaphore.wait(timeout: .now() + 1.0)
 
         tapLock.lock()
-        self.eventTap = tap
-        self.runLoopSource = source
         self.tapRunLoop = createdRunLoop
         self.tapThread = thread
-        self.currentIncludesLeftClick = includeLeftClick
         tapLock.unlock()
 
-        self.isTapActive = true
-        self.lastStatusMessage = "Active"
+        setStatus(active: true, message: "Active")
         return true
     }
 
+    /// Assigns published state only when it changes, so SwiftUI isn't invalidated needlessly.
+    @MainActor
+    private func setStatus(active: Bool, message: String) {
+        if isTapActive != active { isTapActive = active }
+        if lastStatusMessage != message { lastStatusMessage = message }
+    }
+
     public func stop() {
-        tracker.clearAll()
+        // Release anything still held down through a remap, so no key or button stays stuck.
+        for held in tracker.clearAll() {
+            switch held.action {
+            case .remapKey(let key, let mods):
+                EventSynthesizer.postKey(keyCode: key, modifiers: mods, isDown: false)
+            case .remapMouseButton(let button, let mods):
+                EventSynthesizer.postMouseButton(buttonNumber: button, modifiers: mods, isDown: false)
+            default:
+                break
+            }
+        }
 
         tapLock.lock()
         let tap = eventTap
@@ -348,7 +382,7 @@ public final class EventTapEngine: ObservableObject, @unchecked Sendable {
         runLoopSource = nil
         tapRunLoop = nil
         tapThread = nil
-        currentIncludesLeftClick = false
+        currentMask = 0
         tapLock.unlock()
 
         if let tap {
@@ -388,7 +422,8 @@ public final class EventTapEngine: ObservableObject, @unchecked Sendable {
     fileprivate func handleEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         // 1. Timeout safety circuit breaker: never enter an infinite re-enable freeze loop!
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if type == .tapDisabledByTimeout && tracker.shouldRecoverFromTimeout() {
+            // ByUserInput (e.g. Secure Input) is not a fault: simply re-enable.
+            if type == .tapDisabledByUserInput || tracker.shouldRecoverFromTimeout() {
                 tapLock.lock()
                 if let tap = eventTap {
                     CGEvent.tapEnable(tap: tap, enable: true)
@@ -536,17 +571,19 @@ public final class EventTapEngine: ObservableObject, @unchecked Sendable {
         switch rule.action {
         case .remapKey(let targetKey, let targetMods):
             if !isRepeat {
-                tracker.recordDown(source: source, action: rule.action)
+                tracker.recordDown(source: source, action: rule.action, passThrough: rule.passThroughOriginal)
                 logDirectRemap(rule: rule)
             }
-            EventSynthesizer.postKey(keyCode: targetKey, modifiers: targetMods, isDown: true)
+            EventSynthesizer.postKey(keyCode: targetKey, modifiers: targetMods, isDown: true, isRepeat: isRepeat)
             return rule.passThroughOriginal ? Unmanaged.passUnretained(originalEvent) : nil
 
         case .remapMouseButton(let targetBtn, let targetMods):
             if !isRepeat {
-                tracker.recordDown(source: source, action: rule.action)
+                tracker.recordDown(source: source, action: rule.action, passThrough: rule.passThroughOriginal)
                 logDirectRemap(rule: rule)
-                EventSynthesizer.postMouseButton(buttonNumber: targetBtn, modifiers: targetMods, isDown: true)
+                EventSynthesizer.postMouseButton(
+                    buttonNumber: targetBtn, modifiers: targetMods, isDown: true, at: originalEvent.location
+                )
             }
             return rule.passThroughOriginal ? Unmanaged.passUnretained(originalEvent) : nil
 
@@ -562,17 +599,21 @@ public final class EventTapEngine: ObservableObject, @unchecked Sendable {
         source: TriggerInput,
         originalEvent: CGEvent
     ) -> Unmanaged<CGEvent>? {
-        guard let activeAction = tracker.consumeUp(source: source) else {
+        guard let active = tracker.consumeUp(source: source) else {
             return Unmanaged.passUnretained(originalEvent)
         }
+        // If the down was passed through, the up must be too, or the original key stays held.
+        let original: Unmanaged<CGEvent>? = active.passThrough ? Unmanaged.passUnretained(originalEvent) : nil
 
-        switch activeAction {
+        switch active.action {
         case .remapKey(let targetKey, let targetMods):
             EventSynthesizer.postKey(keyCode: targetKey, modifiers: targetMods, isDown: false)
-            return nil
+            return original
         case .remapMouseButton(let targetBtn, let targetMods):
-            EventSynthesizer.postMouseButton(buttonNumber: targetBtn, modifiers: targetMods, isDown: false)
-            return nil
+            EventSynthesizer.postMouseButton(
+                buttonNumber: targetBtn, modifiers: targetMods, isDown: false, at: originalEvent.location
+            )
+            return original
         default:
             return Unmanaged.passUnretained(originalEvent)
         }

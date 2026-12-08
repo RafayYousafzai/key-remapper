@@ -201,7 +201,7 @@ struct RuleEditorSheet: View {
         .padding(22)
         .frame(width: 500)
         .fixedSize(horizontal: false, vertical: true)
-        .background(Color(red: 0.12, green: 0.14, blue: 0.18))
+        .background(Color(white: 0.13))
         .environment(\.colorScheme, .dark)
         .onAppear(perform: populateFromExisting)
     }
