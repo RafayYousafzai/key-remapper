@@ -9,6 +9,7 @@ final class KeyRemapperAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        if MoveToApplications.offerIfNeeded() { return }
 
         let env = AppEnvironment.shared
         statusBarController.setup { [weak self] dismissPanel in
