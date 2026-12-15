@@ -31,7 +31,7 @@ A lightweight, native macOS menu-bar utility for remapping **any keyboard key, m
 ## Requirements
 
 - macOS 14.0+ (optimized for macOS 26/27 frosted glass & menu bar styling)
-- Swift 5.10+ / Xcode Command Line Tools
+- Swift 5.10+ / Xcode Command Line Tools (Xcode 26+ also compiles the adaptive app icon; without it the build uses a flat icon)
 
 ## Build & Install
 
@@ -65,7 +65,9 @@ Sources/
     └── Views/           # MainWindowView, RuleEditorSheet, InputRecorderButton, LiquidGlassStyle
 Tests/
 └── KeyRemapperTests/    # Unit tests for triggers, persistence, URL/shell actions, and loop tags
+Resources/
+├── AppIcon.icon/        # Icon Composer icon (Default, Dark, Clear and Tinted styles), compiled by the build
+└── AppIcon.icns         # Flat fallback for builds without Xcode
 scripts/
-├── generate-icon.swift  # Generates dark-mode AppIcon.icns
 └── build-app.sh         # Builds, signs, and installs /Applications/KeyRemapper.app
 ```

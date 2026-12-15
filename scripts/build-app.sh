@@ -18,12 +18,6 @@ if pgrep -x "KeyRemapperApp" >/dev/null 2>&1; then
     done
 fi
 
-echo "Generating AppIcon.icns..."
-ICONSET_DIR="$ROOT_DIR/.build/AppIcon.iconset"
-rm -rf "$ICONSET_DIR"
-swift -module-cache-path /tmp/swift-cache "$ROOT_DIR/scripts/generate-icon.swift" "$ICONSET_DIR"
-iconutil -c icns "$ICONSET_DIR" -o "$ROOT_DIR/Resources/AppIcon.icns"
-
 echo "Building KeyRemapper ($CONFIG)..."
 swift build -c "$CONFIG"
 
@@ -45,7 +39,16 @@ mkdir -p "$STAGING_APP/Contents/MacOS" "$STAGING_APP/Contents/Resources"
 cp "$BIN_PATH" "$STAGING_APP/Contents/MacOS/KeyRemapperApp"
 chmod +x "$STAGING_APP/Contents/MacOS/KeyRemapperApp"
 cp "$ROOT_DIR/Resources/Info.plist" "$STAGING_APP/Contents/Info.plist"
-cp "$ROOT_DIR/Resources/AppIcon.icns" "$STAGING_APP/Contents/Resources/AppIcon.icns"
+
+# App icon: compile the Icon Composer document so macOS draws it in every icon style
+# (Default, Dark, Clear, Tinted). Needs Xcode 26+; without it the build uses the flat fallback.
+# Both files come from barkit/scripts/generate-icons.swift in the website repo.
+if ! xcrun actool "$ROOT_DIR/Resources/AppIcon.icon" --compile "$STAGING_APP/Contents/Resources" \
+    --platform macosx --target-device mac --minimum-deployment-target 14.0 \
+    --app-icon AppIcon --output-partial-info-plist "$ROOT_DIR/.build/AppIcon-partial.plist" --optimization space >/dev/null 2>&1; then
+    echo "    actool unavailable: using the flat icon (install Xcode 26+ for the adaptive one)"
+    cp "$ROOT_DIR/Resources/AppIcon.icns" "$STAGING_APP/Contents/Resources/AppIcon.icns"
+fi
 
 echo "Signing bundle..."
 codesign --force --deep --sign - --identifier com.rafaykhan.KeyRemapper "$STAGING_APP"
