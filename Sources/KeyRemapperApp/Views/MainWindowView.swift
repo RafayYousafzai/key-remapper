@@ -373,6 +373,15 @@ struct MainWindowView: View {
 
                 Divider()
 
+                Toggle(isOn: Binding(
+                    get: { env.loginItem.isEnabled },
+                    set: { env.loginItem.setEnabled($0) }
+                )) {
+                    Label("Open at Login", systemImage: "power.circle")
+                }
+
+                Divider()
+
                 Button(role: .destructive) {
                     NSApplication.shared.terminate(nil)
                 } label: {

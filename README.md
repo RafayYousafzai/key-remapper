@@ -19,6 +19,8 @@ A lightweight, native macOS menu-bar utility for remapping **any keyboard key, m
 - **Minimal macOS 27 Frosted-Glass UI**
   - Lives quietly in the top menu bar (`LSUIElement`, no Dock icon) with a floating behind-window blurred popover
   - Clean, sidebar-free configuration window (`[Trigger] → [Action]`) and JSON import/export
+- **Opens at Login**
+  - On by default, so your shortcuts are back after every restart. Switch it off from the gear menu (**Open at Login**). The login item repairs itself if you move the app.
 - **Input Safety First**
   - **Isolated Event Thread**: Runs `CGEventTap` on a dedicated `.userInteractive` background `CFRunLoop` so UI work never stalls mouse or keyboard input
   - **Auto-Off When Idle**: Completely disables the hardware tap when paused or when no shortcuts are enabled

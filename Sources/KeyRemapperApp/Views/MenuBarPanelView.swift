@@ -212,6 +212,11 @@ struct MenuBarPanelView: View {
                     }
                 }
                 Divider()
+                Toggle("Open at Login", isOn: Binding(
+                    get: { env.loginItem.isEnabled },
+                    set: { env.loginItem.setEnabled($0) }
+                ))
+                Divider()
                 Button("Quit KeyRemapper") { NSApplication.shared.terminate(nil) }
                     .keyboardShortcut("q")
             } label: {

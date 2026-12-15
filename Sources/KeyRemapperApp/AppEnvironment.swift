@@ -12,6 +12,7 @@ final class AppEnvironment: ObservableObject {
     let activityLogger: ActivityLogger
     let actionExecutor: ActionExecutor
     let engine: EventTapEngine
+    let loginItem = LoginItem()
 
     @Published var panicAlertTriggered: Bool = false
     private var cancellables: Set<AnyCancellable> = []
@@ -42,6 +43,9 @@ final class AppEnvironment: ObservableObject {
             }
             .store(in: &cancellables)
         permissions.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        loginItem.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
         tapEngine.objectWillChange
