@@ -30,6 +30,7 @@ A lightweight, native macOS menu-bar utility for remapping **any keyboard key, m
 
 ## Requirements
 
+- A Mac with Apple silicon or Intel
 - macOS 14.0+ (optimized for macOS 26/27 frosted glass & menu bar styling)
 - Swift 5.10+ / Xcode Command Line Tools (Xcode 26+ also compiles the adaptive app icon; without it the build uses a flat icon)
 

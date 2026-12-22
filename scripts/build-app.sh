@@ -18,10 +18,15 @@ if pgrep -x "KeyRemapperApp" >/dev/null 2>&1; then
     done
 fi
 
-echo "Building KeyRemapper ($CONFIG)..."
-swift build -c "$CONFIG"
+# Universal: the same app runs on Apple silicon and Intel Macs. Building for both needs Xcode;
+# with only the Command Line Tools the app is built for this Mac's chip.
+ARCHS=(--arch arm64 --arch x86_64)
+xcodebuild -version >/dev/null 2>&1 || ARCHS=()
 
-BIN_PATH="$(swift build -c "$CONFIG" --show-bin-path)/KeyRemapperApp"
+echo "Building KeyRemapper ($CONFIG)..."
+swift build -c "$CONFIG" $ARCHS
+
+BIN_PATH="$(swift build -c "$CONFIG" $ARCHS --show-bin-path)/KeyRemapperApp"
 
 # Install directly to /Applications/KeyRemapper.app (fallback to ~/Applications if needed)
 if [ -w "/Applications" ]; then

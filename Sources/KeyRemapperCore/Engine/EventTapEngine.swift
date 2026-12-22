@@ -152,6 +152,8 @@ public final class EventTapEngine: ObservableObject, @unchecked Sendable {
     private let captureBox = CaptureBox()
     private let tracker = ActiveRemapTracker()
     public var onPanicTriggered: (@Sendable () -> Void)?
+    /// macOS switched the tap off because the Accessibility permission is gone.
+    public var onPermissionLost: (@Sendable () -> Void)?
 
     private let tapLock = NSLock()
     fileprivate var eventTap: CFMachPort?
@@ -422,6 +424,13 @@ public final class EventTapEngine: ObservableObject, @unchecked Sendable {
     fileprivate func handleEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         // 1. Timeout safety circuit breaker: never enter an infinite re-enable freeze loop!
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            // Without the permission, switching the tap back on would only be refused again and again,
+            // and could hold up all input. Let go of it instead.
+            if type == .tapDisabledByUserInput, !AXIsProcessTrusted() {
+                stop()
+                onPermissionLost?()
+                return Unmanaged.passUnretained(event)
+            }
             // ByUserInput (e.g. Secure Input) is not a fault: simply re-enable.
             if type == .tapDisabledByUserInput || tracker.shouldRecoverFromTimeout() {
                 tapLock.lock()

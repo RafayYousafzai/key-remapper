@@ -80,16 +80,27 @@ public enum EventSynthesizer {
         postMouseButton(buttonNumber: buttonNumber, modifiers: modifiers, isDown: false, at: location)
     }
 
+    /// Splits text into pieces of about `limit` UTF-16 units (one event carries only a few), never
+    /// inside a character: half an emoji would arrive as garbage. One long character stays whole.
+    static func typingChunks(_ text: String, limit: Int = 16) -> [[UInt16]] {
+        var chunks: [[UInt16]] = []
+        var current: [UInt16] = []
+        for character in text {
+            let units = Array(character.utf16)
+            if !current.isEmpty, current.count + units.count > limit {
+                chunks.append(current)
+                current = []
+            }
+            current += units
+        }
+        if !current.isEmpty { chunks.append(current) }
+        return chunks
+    }
+
     public static func typeUnicodeText(_ text: String) {
-        guard !text.isEmpty else { return }
-        let utf16 = Array(text.utf16)
-        let chunkSize = 16
-
-        var index = 0
-        while index < utf16.count {
-            let end = min(index + chunkSize, utf16.count)
-            var slice = Array(utf16[index..<end])
-
+        let chunks = typingChunks(text)
+        for (index, chunk) in chunks.enumerated() {
+            var slice = chunk
             if let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
                let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) {
                 down.flags = []
@@ -102,8 +113,7 @@ public enum EventSynthesizer {
                 up.post(tap: .cghidEventTap)
             }
 
-            index = end
-            if index < utf16.count {
+            if index < chunks.count - 1 {
                 usleep(2_000)
             }
         }

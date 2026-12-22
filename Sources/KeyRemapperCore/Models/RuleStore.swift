@@ -65,6 +65,8 @@ public final class RuleStore: ObservableObject {
 
     public let snapshotBox = RuleSnapshotBox()
     public let storageURL: URL
+    /// Where a rules file that couldn't be read was kept, if that happened at launch.
+    public private(set) var unreadableFileURL: URL?
 
     public init(storageURL: URL? = nil) {
         if let storageURL {
@@ -98,6 +100,10 @@ public final class RuleStore: ObservableObject {
             self.isEngineEnabled = decoded.isEngineEnabled
             rebuildSnapshot()
         } catch {
+            // Keep the unreadable file: the next save would otherwise replace every rule in it.
+            let kept = storageURL.deletingLastPathComponent()
+                .appendingPathComponent("rules-unreadable-\(Int(Date().timeIntervalSince1970)).json")
+            if (try? fm.moveItem(at: storageURL, to: kept)) != nil { unreadableFileURL = kept }
             self.rules = []
             rebuildSnapshot()
         }
@@ -140,10 +146,11 @@ public final class RuleStore: ObservableObject {
         if replaceExisting {
             rules = decoded.rules
         } else {
-            let existingIDs = Set(rules.map(\.id))
+            var usedIDs = Set(rules.map(\.id))
             for var imported in decoded.rules {
-                if existingIDs.contains(imported.id) {
+                if !usedIDs.insert(imported.id).inserted {
                     imported.id = UUID()
+                    usedIDs.insert(imported.id)
                 }
                 rules.append(imported)
             }

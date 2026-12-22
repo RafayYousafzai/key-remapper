@@ -190,11 +190,16 @@ public final class ActionExecutor: Sendable {
                 }
                 DispatchQueue.global().asyncAfter(deadline: .now() + timeoutSeconds, execute: timeoutItem)
 
-                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                // Read everything so the command never blocks, but keep only the start: a command that
+                // prints without end must not fill the memory.
+                var data = Data()
+                while let part = try? pipe.fileHandleForReading.read(upToCount: 65_536), !part.isEmpty {
+                    if data.count < 65_536 { data.append(part) }
+                }
                 process.waitUntilExit()
                 timeoutItem.cancel()
 
-                var output = String(data: data, encoding: .utf8) ?? ""
+                var output = String(decoding: data, as: UTF8.self)
                 if output.count > 4096 {
                     output = String(output.prefix(4096)) + "\n… (truncated)"
                 }

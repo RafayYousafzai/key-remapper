@@ -75,6 +75,24 @@ final class AppEnvironment: ObservableObject {
             }
         }
 
+        // Show the permission banner again and wait for it to be granted.
+        tapEngine.onPermissionLost = { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.permissionManager.refreshStatus()
+                self?.engine.syncWithRules()
+            }
+        }
+
+        if let kept = store.unreadableFileURL {
+            logger.log(ActivityLogEntry(
+                ruleName: "Shortcuts file",
+                triggerDisplay: "",
+                actionSummary: "Your shortcuts couldn't be read",
+                isError: true,
+                detailOutput: "The old file is kept at \(kept.path)"
+            ))
+        }
+
         _ = tapEngine.start()
     }
 

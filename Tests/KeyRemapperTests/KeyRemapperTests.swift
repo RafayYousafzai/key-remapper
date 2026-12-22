@@ -86,6 +86,52 @@ final class KeyRemapperTests: XCTestCase {
         XCTAssertEqual(reloaded.rules[1].action, rule2.action)
     }
 
+    @MainActor
+    func testUnreadableRulesFileIsKept() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let fileURL = tempDir.appendingPathComponent("rules.json")
+        let damaged = Data("{\"version\": 1, \"rules\": [".utf8)
+        try damaged.write(to: fileURL)
+
+        let store = RuleStore(storageURL: fileURL)
+        XCTAssertTrue(store.rules.isEmpty)
+        store.addRule(MappingRule(trigger: InputTrigger(input: .key(keyCode: 1)), action: .typeText(text: "x")))
+
+        let kept = try XCTUnwrap(store.unreadableFileURL)
+        XCTAssertEqual(try Data(contentsOf: kept), damaged)
+        XCTAssertEqual(RuleStore(storageURL: fileURL).rules.count, 1)
+    }
+
+    @MainActor
+    func testImportGivesDuplicateRulesTheirOwnIDs() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = RuleStore(storageURL: tempDir.appendingPathComponent("rules.json"))
+        let rule = MappingRule(trigger: InputTrigger(input: .key(keyCode: 1)), action: .typeText(text: "x"))
+        let data = try JSONEncoder().encode(PersistedConfiguration(rules: [rule, rule]))
+        try store.importJSONData(data)
+        XCTAssertEqual(Set(store.rules.map(\.id)).count, store.rules.count)
+    }
+
+    func testTypedTextNeverSplitsACharacter() {
+        let text = String(repeating: "a", count: 15) + "😀 family: 👨‍👩‍👧‍👦 done, " + String(repeating: "é", count: 40)
+        let chunks = EventSynthesizer.typingChunks(text)
+        XCTAssertEqual(chunks.map { String(decoding: $0, as: UTF16.self) }.joined(), text)
+        for chunk in chunks {
+            XCTAssertFalse(String(decoding: chunk, as: UTF16.self).contains("\u{FFFD}"))
+        }
+        XCTAssertTrue(EventSynthesizer.typingChunks("").isEmpty)
+    }
+
+    func testEndlessShellOutputIsCapped() async {
+        let result = await ActionExecutor.runShellCommand("yes barkit", timeoutSeconds: 1)
+        XCTAssertNotEqual(result.exitCode, 0)
+        XCTAssertLessThan(result.output.count, 5_000)
+        XCTAssertTrue(result.output.hasPrefix("barkit"))
+    }
+
     func testURLAndFileResolution() {
         XCTAssertEqual(
             ActionExecutor.resolveURLOrFile("github.com")?.absoluteString,
